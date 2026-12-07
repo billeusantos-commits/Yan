@@ -9,9 +9,9 @@ jobs:
     timeout-minutes: 360
 
     steps:
-      - name: Configure Core RDP, Audio, Theme & Low Latency
+      - name: Configure Core RDP, Audio, Theme & Zero-Delay Settings
         run: |
-          # Ajusta o fuso horário para Brasília (UTC-3) e força a sincronização do relógio
+          # Ajusta o fuso horário para Brasília (UTC-3) e sincroniza o relógio
           Set-TimeZone -Id "E. South America Standard Time"
           Start-Service w32time -ErrorAction SilentlyContinue
           w32tm /resync /force 2>$null
@@ -49,14 +49,19 @@ jobs:
           Set-Service -Name Audiosrv -StartupType Automatic
           Start-Service Audiosrv
 
-          # Aplica Tema Escuro no perfil padrão (mantendo o papel de parede)
+          # Configura o perfil padrão: Tema Escuro, sem animações, menu instantâneo e abrir com 1 clique
           reg load HKU\DefaultUser "C:\Users\Default\NTUSER.DAT"
           reg add "HKU\DefaultUser\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize" /v AppsUseLightTheme /t REG_DWORD /d 0 /f
           reg add "HKU\DefaultUser\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize" /v SystemUsesLightTheme /t REG_DWORD /d 0 /f
+          reg add "HKU\DefaultUser\Control Panel\Desktop" /v MenuShowDelay /t REG_SZ /d 0 /f
+          reg add "HKU\DefaultUser\Control Panel\Desktop\WindowMetrics" /v MinAnimate /t REG_SZ /d 0 /f
+          reg add "HKU\DefaultUser\Software\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects" /v VisualFXSetting /t REG_DWORD /d 2 /f
+          reg add "HKU\DefaultUser\Software\Microsoft\Windows\CurrentVersion\Explorer" /v IconUnderline /t REG_DWORD /d 2 /f
+          reg add "HKU\DefaultUser\Software\Microsoft\Windows\CurrentVersion\Explorer" /v ShellState /t REG_BINARY /d 240000001E28000000000000000000000000000001000000130000000000000062000000 /f
           reg unload HKU\DefaultUser
 
-          # Remove atraso de resposta de menus do Windows
-          Set-ItemProperty -Path 'Registry::HKEY_USERS\.DEFAULT\Control Panel\Desktop' -Name "MenuShowDelay" -Value "0" -Force
+          # Desativa o escaneamento em tempo real do Defender para abrir aplicativos e pastas na hora
+          Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction SilentlyContinue
 
           # Ativa plano de energia de Alto Desempenho da CPU
           powercfg -setactive 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c
