@@ -5,57 +5,105 @@ on:
 
 jobs:
   secure-rdp:
-    runs-on: windows-latest
+    runs-on: windows-2022
     timeout-minutes: 360
 
     steps:
-      - name: Configure Core RDP Settings
+      - name: Configure Core RDP, Audio, Theme & Low Latency
         run: |
-          # Habilita o RDP e ativa TLS/NLA (compatível com o Windows App no celular)
-          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' `
-                             -Name "fDenyTSConnections" -Value 0 -Force
-          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' `
-                             -Name "UserAuthentication" -Value 1 -Force
-          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' `
-                             -Name "SecurityLayer" -Value 1 -Force
+          # Ajusta o fuso horário para Brasília (UTC-3)
+          Set-TimeZone -Id "E. South America Standard Time"
 
-          # Remove limites internos de tempo ocioso da sessão RDP do Windows
+          # Habilita RDP com TLS/NLA
+          $tsPath = 'HKLM:\System\CurrentControlSet\Control\Terminal Server'
           $rdpTcp = 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp'
+          Set-ItemProperty -Path $tsPath -Name "fDenyTSConnections" -Value 0 -Force
+          Set-ItemProperty -Path $rdpTcp -Name "UserAuthentication" -Value 1 -Force
+          Set-ItemProperty -Path $rdpTcp -Name "SecurityLayer" -Value 1 -Force
+
+          # Remove limites internos de tempo ocioso da sessão
           Set-ItemProperty -Path $rdpTcp -Name "MaxIdleTime" -Value 0 -Force
           Set-ItemProperty -Path $rdpTcp -Name "MaxDisconnectionTime" -Value 0 -Force
           Set-ItemProperty -Path $rdpTcp -Name "MaxConnectionTime" -Value 0 -Force
 
-          # Libera TCP e UDP na porta 3389 para evitar travamento na imagem
-          netsh advfirewall firewall delete rule name="RDP-Tailscale-TCP" 2>$null
-          netsh advfirewall firewall delete rule name="RDP-Tailscale-UDP" 2>$null
-          netsh advfirewall firewall add rule name="RDP-Tailscale-TCP" dir=in action=allow protocol=TCP localport=3389
-          netsh advfirewall firewall add rule name="RDP-Tailscale-UDP" dir=in action=allow protocol=UDP localport=3389
+          # Destrava a taxa de quadros do RDP de 30 FPS para 60 FPS (15ms por frame)
+          $winStations = 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations'
+          Set-ItemProperty -Path $winStations -Name "DWMFRAMEINTERVAL" -Type DWord -Value 15 -Force
 
-          Restart-Service -Name TermService -Force
+          # Ativa H.264/AVC 444 (alta nitidez, cores 32-bit, menor latência) e mantém wallpaper e áudio
+          $tsPolicy = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services'
+          New-Item -Path $tsPolicy -Force | Out-Null
+          Set-ItemProperty -Path $tsPolicy -Name "ColorDepth" -Type DWord -Value 4 -Force
+          Set-ItemProperty -Path $tsPolicy -Name "AVC444ModePreferred" -Type DWord -Value 1 -Force
+          Set-ItemProperty -Path $tsPolicy -Name "AVCHardwareEncodePreferred" -Type DWord -Value 1 -Force
+          Set-ItemProperty -Path $tsPolicy -Name "fEnableRemoteFX" -Type DWord -Value 1 -Force
+          Set-ItemProperty -Path $tsPolicy -Name "CompressionType" -Type DWord -Value 2 -Force
+          Set-ItemProperty -Path $tsPolicy -Name "fDisableWallpaper" -Type DWord -Value 0 -Force
+          Set-ItemProperty -Path $tsPolicy -Name "fDisableAudio" -Type DWord -Value 0 -Force
 
-      - name: Create RDP User with Secure Password
-        run: |
-          Add-Type -AssemblyName System.Security
-          $charSet = @{
-              Upper   = [char[]](65..90)
-              Lower   = [char[]](97..122)
-              Number  = [char[]](48..57)
-              Special = ([char[]](33..47) + [char[]](58..64) +
-                         [char[]](91..96) + [char[]](123..126))
+          # Ativa os serviços de áudio do Windows Server
+          Set-Service -Name AudioEndpointBuilder -StartupType Automatic
+          Start-Service AudioEndpointBuilder
+          Set-Service -Name Audiosrv -StartupType Automatic
+          Start-Service Audiosrv
+
+          # Aplica Tema Escuro no perfil padrão (mantendo o papel de parede)
+          reg load HKU\DefaultUser "C:\Users\Default\NTUSER.DAT"
+          reg add "HKU\DefaultUser\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize" /v AppsUseLightTheme /t REG_DWORD /d 0 /f
+          reg add "HKU\DefaultUser\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize" /v SystemUsesLightTheme /t REG_DWORD /d 0 /f
+          reg unload HKU\DefaultUser
+
+          # Remove atraso de resposta de menus do Windows
+          Set-ItemProperty -Path 'Registry::HKEY_USERS\.DEFAULT\Control Panel\Desktop' -Name "MenuShowDelay" -Value "0" -Force
+
+          # Ativa plano de energia de Alto Desempenho da CPU
+          powercfg -setactive 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c
+
+          # Desativa o algoritmo de Nagle (TCPNoDelay) para resposta imediata de toque/mouse
+          Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces' | ForEach-Object {
+              Set-ItemProperty -Path $_.PSPath -Name "TcpAckFrequency" -Type DWord -Value 1 -Force -ErrorAction SilentlyContinue
+              Set-ItemProperty -Path $_.PSPath -Name "TCPNoDelay" -Type DWord -Value 1 -Force -ErrorAction SilentlyContinue
           }
-          $rawPassword = @()
-          $rawPassword += $charSet.Upper | Get-Random -Count 4
-          $rawPassword += $charSet.Lower | Get-Random -Count 4
-          $rawPassword += $charSet.Number | Get-Random -Count 4
-          $rawPassword += $charSet.Special | Get-Random -Count 4
-          $password = -join ($rawPassword | Sort-Object { Get-Random })
-          $securePass = ConvertTo-SecureString $password -AsPlainText -Force
+
+          # Expande a memória virtual (Pagefile) em 16 GB no SSD extra (D:) ou 8 GB em (C:)
+          $cs = Get-CimInstance Win32_ComputerSystem
+          Set-CimInstance -InputObject $cs -Property @{AutomaticManagedPagefile = $false} -ErrorAction SilentlyContinue
+          if (Test-Path "D:\") {
+              New-CimInstance -ClassName Win32_PageFileSetting -Property @{Name = "D:\pagefile.sys"; InitialSize = 16384; MaximumSize = 16384} -ErrorAction SilentlyContinue | Out-Null
+          } else {
+              $pf = Get-CimInstance Win32_PageFileSetting -Filter "Name='C:\\pagefile.sys'" -ErrorAction SilentlyContinue
+              if ($pf) {
+                  Set-CimInstance -InputObject $pf -Property @{InitialSize = 8192; MaximumSize = 8192} -ErrorAction SilentlyContinue
+              }
+          }
+
+          # Libera porta 41641 UDP para conexão direta (P2P) do Tailscale
+          netsh advfirewall firewall delete rule name="Tailscale-Direct-UDP" 2>$null
+          netsh advfirewall firewall add rule name="Tailscale-Direct-UDP" dir=in action=allow protocol=UDP localport=41641 profile=any
+
+      - name: Create RDP User with Secret Password
+        env:
+          RDP_PASSWORD: ${{ secrets.RDP_PASSWORD }}
+        run: |
+          if ([string]::IsNullOrEmpty($env:RDP_PASSWORD)) {
+              Write-Error "Secret RDP_PASSWORD nao encontrado nas configuracoes do repositorio."
+              exit 1
+          }
+
+          # Remove a exigência de complexidade do Windows Server para aceitar a senha escolhida
+          secedit /export /cfg "$env:TEMP\secpol.cfg" | Out-Null
+          (Get-Content "$env:TEMP\secpol.cfg") `
+            -replace 'PasswordComplexity = 1', 'PasswordComplexity = 0' `
+            -replace 'MinimumPasswordLength = \d+', 'MinimumPasswordLength = 0' |
+            Set-Content "$env:TEMP\secpol.cfg"
+          secedit /configure /db "$env:TEMP\secpol.sdb" /cfg "$env:TEMP\secpol.cfg" /areas SECURITYPOLICY | Out-Null
+          Remove-Item "$env:TEMP\secpol.cfg", "$env:TEMP\secpol.sdb" -Force -ErrorAction SilentlyContinue
+
+          $securePass = ConvertTo-SecureString $env:RDP_PASSWORD -AsPlainText -Force
 
           New-LocalUser -Name "RDP" -Password $securePass -AccountNeverExpires
           Add-LocalGroupMember -Group "Administrators" -Member "RDP"
           Add-LocalGroupMember -Group "Remote Desktop Users" -Member "RDP"
-
-          echo "RDP_PASS=$password" >> $env:GITHUB_ENV
 
           if (-not (Get-LocalUser -Name "RDP")) {
               Write-Error "User creation failed"
@@ -71,11 +119,10 @@ jobs:
           Start-Process msiexec.exe -ArgumentList "/i", "`"$installerPath`"", "/quiet", "/norestart" -Wait
           Remove-Item $installerPath -Force
 
-      - name: Establish Tailscale Connection
+      - name: Establish Tailscale Connection and Bind RDP
         run: |
           $tailscaleExe = Join-Path $env:ProgramFiles "Tailscale\tailscale.exe"
 
-          # Hostname fixo para facilitar a reconexão no aplicativo
           & $tailscaleExe up --authkey=${{ secrets.TAILSCALE_AUTH_KEY }} --hostname=gh-runner --reset
 
           $tsIP = $null
@@ -90,28 +137,38 @@ jobs:
               Write-Error "Tailscale IP not assigned. Exiting."
               exit 1
           }
+
+          # Oculta o IP nos logs públicos do GitHub
+          echo "::add-mask::$tsIP"
+
+          # Libera tráfego da rede Tailscale em qualquer perfil de firewall
+          netsh advfirewall firewall delete rule name="Allow-Tailscale-Subnet" 2>$null
+          netsh advfirewall firewall add rule name="Allow-Tailscale-Subnet" dir=in action=allow profile=any remoteip=100.64.0.0/10
+
+          # Reinicia o RDP após o Tailscale conectar para aplicar 60 FPS, H.264 e áudio
+          Restart-Service -Name TermService -Force
+          Start-Sleep -Seconds 3
+
           echo "TAILSCALE_IP=$tsIP" >> $env:GITHUB_ENV
 
       - name: Verify RDP Accessibility
         run: |
-          Write-Host "Tailscale IP: $env:TAILSCALE_IP"
           $testResult = Test-NetConnection -ComputerName $env:TAILSCALE_IP -Port 3389
           if (-not $testResult.TcpTestSucceeded) {
               Write-Error "TCP connection to RDP port 3389 failed"
               exit 1
           }
-          Write-Host "TCP connectivity successful!"
+          Write-Host "TCP connectivity successful! (Runner Ready)"
 
       - name: Maintain Connection
         run: |
-          Write-Host "`n=== RDP ACCESS ==="
-          Write-Host "Address: $env:TAILSCALE_IP (ou gh-runner)"
+          Write-Host "=== RDP ATIVO ==="
+          Write-Host "Consulte o IPv4 do dispositivo 'gh-runner' direto no app do Tailscale."
           Write-Host "Username: RDP"
-          Write-Host "Password: $env:RDP_PASS"
-          Write-Host "==================`n"
+          Write-Host "================="
 
           while ($true) {
-              Write-Host "[$(Get-Date)] RDP Active - Use Ctrl+C in workflow to terminate"
+              Write-Host "[$(Get-Date)] RDP Active"
               Start-Sleep -Seconds 300
           }
           
