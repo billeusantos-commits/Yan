@@ -9,21 +9,21 @@ jobs:
     timeout-minutes: 360
 
     steps:
-      - name: Configure Portuguese (pt-BR), Default Wallpaper, Audio & Zero-Delay RDP
+      - name: Configure Regional pt-BR, Default Wallpaper, Audio & Zero-Delay RDP
         run: |
           # Ajusta o fuso horário para Brasília (UTC-3) e sincroniza o relógio
           Set-TimeZone -Id "E. South America Standard Time"
           Start-Service w32time -ErrorAction SilentlyContinue
           w32tm /resync /force 2>$null
 
-          # Instala o pacote de idioma Português (Brasil) e aplica para novos usuários
-          Install-Language -Language pt-BR -CopyToSettings -ErrorAction SilentlyContinue
-          Set-SystemPreferredUILanguage -Language pt-BR -ErrorAction SilentlyContinue
-          Set-WinSystemLocale -SystemLocale pt-BR
-          Set-Culture -CultureInfo pt-BR
-          Set-WinHomeLocation -GeoId 32
-          $langList = New-WinUserLanguageList pt-BR
-          Set-WinUserLanguageList $langList -Force
+          # Configura região Brasil, teclado ABNT2 e formato pt-BR (compatível com Windows Server 2022)
+          try {
+              Set-WinSystemLocale -SystemLocale pt-BR
+              Set-Culture -CultureInfo pt-BR
+              Set-WinHomeLocation -GeoId 32
+              $langList = New-WinUserLanguageList pt-BR
+              Set-WinUserLanguageList $langList -Force
+          } catch {}
 
           # Habilita RDP com TLS/NLA
           $tsPath = 'HKLM:\System\CurrentControlSet\Control\Terminal Server'
@@ -59,7 +59,7 @@ jobs:
           Set-Service -Name Audiosrv -StartupType Automatic
           Start-Service Audiosrv
 
-          # Configura o perfil padrão: Idioma pt-BR, Wallpaper padrão, Tema Escuro, sem animações e 1 clique
+          # Configura o perfil padrão: Região pt-BR, Wallpaper padrão, Tema Escuro, sem animações e 1 clique
           reg load HKU\DefaultUser "C:\Users\Default\NTUSER.DAT"
           reg add "HKU\DefaultUser\Control Panel\Desktop" /v PreferredUILanguages /t REG_MULTI_SZ /d "pt-BR" /f
           reg add "HKU\DefaultUser\Control Panel\Desktop" /v Wallpaper /t REG_SZ /d "C:\Windows\Web\Wallpaper\Windows\img0.jpg" /f
@@ -104,6 +104,8 @@ jobs:
           netsh advfirewall firewall add rule name="Tailscale-Direct-UDP" dir=in action=allow protocol=UDP localport=41641 profile=any
           netsh advfirewall firewall delete rule name="RDP-UDP-Fast" 2>$null
           netsh advfirewall firewall add rule name="RDP-UDP-Fast" dir=in action=allow protocol=UDP localport=3389 profile=any
+
+          $global:LASTEXITCODE = 0
 
       - name: Create RDP User with Secret Password
         env:
