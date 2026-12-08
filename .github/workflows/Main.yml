@@ -9,12 +9,21 @@ jobs:
     timeout-minutes: 360
 
     steps:
-      - name: Configure Core RDP, Audio, Theme & Zero-Delay Settings
+      - name: Configure Portuguese (pt-BR), Default Wallpaper, Audio & Zero-Delay RDP
         run: |
           # Ajusta o fuso horário para Brasília (UTC-3) e sincroniza o relógio
           Set-TimeZone -Id "E. South America Standard Time"
           Start-Service w32time -ErrorAction SilentlyContinue
           w32tm /resync /force 2>$null
+
+          # Instala o pacote de idioma Português (Brasil) e aplica para novos usuários
+          Install-Language -Language pt-BR -CopyToSettings -ErrorAction SilentlyContinue
+          Set-SystemPreferredUILanguage -Language pt-BR -ErrorAction SilentlyContinue
+          Set-WinSystemLocale -SystemLocale pt-BR
+          Set-Culture -CultureInfo pt-BR
+          Set-WinHomeLocation -GeoId 32
+          $langList = New-WinUserLanguageList pt-BR
+          Set-WinUserLanguageList $langList -Force
 
           # Habilita RDP com TLS/NLA
           $tsPath = 'HKLM:\System\CurrentControlSet\Control\Terminal Server'
@@ -28,17 +37,18 @@ jobs:
           Set-ItemProperty -Path $rdpTcp -Name "MaxDisconnectionTime" -Value 0 -Force
           Set-ItemProperty -Path $rdpTcp -Name "MaxConnectionTime" -Value 0 -Force
 
-          # Destrava a taxa de quadros do RDP de 30 FPS para 60 FPS (15ms por frame)
+          # Destrava a taxa de quadros do RDP para 60 FPS
           $winStations = 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations'
           Set-ItemProperty -Path $winStations -Name "DWMFRAMEINTERVAL" -Type DWord -Value 15 -Force
 
-          # Ativa H.264/AVC 444 (alta nitidez, cores 32-bit, menor latência) e mantém wallpaper e áudio
+          # Otimiza o vídeo sem delay (sem AVC444 pesado, UDP ativado) e mantém wallpaper e áudio
           $tsPolicy = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services'
           New-Item -Path $tsPolicy -Force | Out-Null
           Set-ItemProperty -Path $tsPolicy -Name "ColorDepth" -Type DWord -Value 4 -Force
-          Set-ItemProperty -Path $tsPolicy -Name "AVC444ModePreferred" -Type DWord -Value 1 -Force
-          Set-ItemProperty -Path $tsPolicy -Name "AVCHardwareEncodePreferred" -Type DWord -Value 1 -Force
+          Set-ItemProperty -Path $tsPolicy -Name "AVC444ModePreferred" -Type DWord -Value 0 -Force
+          Set-ItemProperty -Path $tsPolicy -Name "AVCHardwareEncodePreferred" -Type DWord -Value 0 -Force
           Set-ItemProperty -Path $tsPolicy -Name "fEnableRemoteFX" -Type DWord -Value 1 -Force
+          Set-ItemProperty -Path $tsPolicy -Name "SelectTransport" -Type DWord -Value 0 -Force
           Set-ItemProperty -Path $tsPolicy -Name "CompressionType" -Type DWord -Value 2 -Force
           Set-ItemProperty -Path $tsPolicy -Name "fDisableWallpaper" -Type DWord -Value 0 -Force
           Set-ItemProperty -Path $tsPolicy -Name "fDisableAudio" -Type DWord -Value 0 -Force
@@ -49,15 +59,20 @@ jobs:
           Set-Service -Name Audiosrv -StartupType Automatic
           Start-Service Audiosrv
 
-          # Configura o perfil padrão: Tema Escuro, sem animações, menu instantâneo e abrir com 1 clique
+          # Configura o perfil padrão: Idioma pt-BR, Wallpaper padrão, Tema Escuro, sem animações e 1 clique
           reg load HKU\DefaultUser "C:\Users\Default\NTUSER.DAT"
+          reg add "HKU\DefaultUser\Control Panel\Desktop" /v PreferredUILanguages /t REG_MULTI_SZ /d "pt-BR" /f
+          reg add "HKU\DefaultUser\Control Panel\Desktop" /v Wallpaper /t REG_SZ /d "C:\Windows\Web\Wallpaper\Windows\img0.jpg" /f
+          reg add "HKU\DefaultUser\Control Panel\Desktop" /v WallpaperStyle /t REG_SZ /d "10" /f
+          reg add "HKU\DefaultUser\Control Panel\Desktop" /v TileWallpaper /t REG_SZ /d "0" /f
+          reg add "HKU\DefaultUser\Control Panel\International" /v LocaleName /t REG_SZ /d "pt-BR" /f
           reg add "HKU\DefaultUser\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize" /v AppsUseLightTheme /t REG_DWORD /d 0 /f
           reg add "HKU\DefaultUser\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize" /v SystemUsesLightTheme /t REG_DWORD /d 0 /f
           reg add "HKU\DefaultUser\Control Panel\Desktop" /v MenuShowDelay /t REG_SZ /d 0 /f
           reg add "HKU\DefaultUser\Control Panel\Desktop\WindowMetrics" /v MinAnimate /t REG_SZ /d 0 /f
           reg add "HKU\DefaultUser\Software\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects" /v VisualFXSetting /t REG_DWORD /d 2 /f
           reg add "HKU\DefaultUser\Software\Microsoft\Windows\CurrentVersion\Explorer" /v IconUnderline /t REG_DWORD /d 2 /f
-          reg add "HKU\DefaultUser\Software\Microsoft\Windows\CurrentVersion\Explorer" /v ShellState /t REG_BINARY /d 240000001E28000000000000000000000000000001000000130000000000000062000000 /f
+          reg add "HKU\DefaultUser\Software\Microsoft\Windows\CurrentVersion\RunOnce" /v SingleClick /t REG_SZ /d "reg add HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer /v ShellState /t REG_BINARY /d 240000001E28000000000000000000000000000001000000130000000000000062000000 /f" /f
           reg unload HKU\DefaultUser
 
           # Desativa o escaneamento em tempo real do Defender para abrir aplicativos e pastas na hora
@@ -66,7 +81,7 @@ jobs:
           # Ativa plano de energia de Alto Desempenho da CPU
           powercfg -setactive 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c
 
-          # Desativa o algoritmo de Nagle (TCPNoDelay) para resposta imediata de toque/mouse
+          # Desativa o algoritmo de Nagle (TCPNoDelay) para resposta imediata de clique
           Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces' | ForEach-Object {
               Set-ItemProperty -Path $_.PSPath -Name "TcpAckFrequency" -Type DWord -Value 1 -Force -ErrorAction SilentlyContinue
               Set-ItemProperty -Path $_.PSPath -Name "TCPNoDelay" -Type DWord -Value 1 -Force -ErrorAction SilentlyContinue
@@ -84,9 +99,11 @@ jobs:
               }
           }
 
-          # Libera porta 41641 UDP para conexão direta (P2P) do Tailscale
+          # Libera portas 41641 UDP (Tailscale direto) e 3389 UDP (RDP rápido)
           netsh advfirewall firewall delete rule name="Tailscale-Direct-UDP" 2>$null
           netsh advfirewall firewall add rule name="Tailscale-Direct-UDP" dir=in action=allow protocol=UDP localport=41641 profile=any
+          netsh advfirewall firewall delete rule name="RDP-UDP-Fast" 2>$null
+          netsh advfirewall firewall add rule name="RDP-UDP-Fast" dir=in action=allow protocol=UDP localport=3389 profile=any
 
       - name: Create RDP User with Secret Password
         env:
@@ -152,7 +169,7 @@ jobs:
           netsh advfirewall firewall delete rule name="Allow-Tailscale-Subnet" 2>$null
           netsh advfirewall firewall add rule name="Allow-Tailscale-Subnet" dir=in action=allow profile=any remoteip=100.64.0.0/10
 
-          # Reinicia o RDP após o Tailscale conectar para aplicar 60 FPS, H.264 e áudio
+          # Reinicia o RDP após o Tailscale conectar para aplicar as otimizações
           Restart-Service -Name TermService -Force
           Start-Sleep -Seconds 3
 
@@ -178,4 +195,3 @@ jobs:
               Write-Host "[$(Get-Date)] RDP Active"
               Start-Sleep -Seconds 300
           }
-          
